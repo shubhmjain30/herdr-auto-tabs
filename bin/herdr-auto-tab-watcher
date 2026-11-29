@@ -2,32 +2,47 @@
 """Catch-all watcher that promotes hidden `hc run --bg` AI agent workers into
 clean, dynamically split Herdr tabs.
 
-Watches `hc ls --json` and `herdr-app ls`. Whenever any harness (OpenCode,
-Claude Code, Antigravity, Codex, Pi, Gemini CLI) spawns a hidden background
-child AI agent without a visible pane, this daemon waits a brief grace period
-(so explicit `herdr-agent-tab` launches place themselves first) and then
-promotes the agent into a named Herdr tab using dynamic equal splits while
-keeping focus on the active coordinator tab.
+Event-driven, level-triggered reconcile loop:
+  - `hc events --json` wakes the loop when terminals appear or change
+    (debounced); a periodic resync covers missed events and a dead stream.
+  - Each pass reconciles against the full state (`hc ls`, `herdr-app ls`), so
+    correctness never depends on event contents.
+
+Workers launched via herdr-agent-tab / herdr_tabs carry the managed label and
+are skipped outright (no race). Other harnesses' hidden AI children get a
+short grace period in case they place themselves, then get promoted.
 """
+from __future__ import annotations
+
 import argparse
-import json
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 
-DEFAULT_AI_AGENTS = {
-    "antigravity",
-    "agy",
-    "claude",
-    "claude-code",
-    "opencode",
-    "codex",
-    "pi",
-    "gemini",
-    "aider",
-}
+
+def _import_herdr_tabs():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (
+        os.environ.get("HERDR_TABS_LIB", ""),
+        os.path.join(here, "..", "lib"),
+        os.path.expanduser("~/.local/share/herdr-auto-tabs"),
+    ):
+        if d and os.path.isfile(os.path.join(d, "herdr_tabs.py")):
+            sys.path.insert(0, os.path.abspath(d))
+            break
+    import herdr_tabs
+
+    return herdr_tabs
+
+
+ht = _import_herdr_tabs()
+
+WAKE_EVENTS = {"snapshot", "created", "foreground", "labels"}
+DEBOUNCE_S = 0.3
 
 RUNNING = True
 
@@ -37,205 +52,131 @@ def _stop(_signum, _frame) -> None:
     RUNNING = False
 
 
-def run_json(cmd: list[str]) -> dict | None:
+def follow_events(wake: "queue.Queue[str]") -> None:
+    """Pump `hc events --json` into `wake`; restart with backoff if it dies."""
+    import json
+
+    backoff = 1.0
+    while RUNNING:
+        started = time.monotonic()
+        try:
+            proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            proc = None
+        if proc and proc.stdout:
+            for line in proc.stdout:
+                if not RUNNING:
+                    break
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                kind = "snapshot" if "terminals" in msg else (msg.get("params") or {}).get("type", "")
+                if kind in WAKE_EVENTS:
+                    wake.put(kind)
+            proc.kill()
+        wake.put("stream-restart")  # resync once whenever the stream drops
+        backoff = 1.0 if time.monotonic() - started > 30 else min(backoff * 2, 30.0)
+        time.sleep(backoff)
+
+
+def reconcile(args, allowed: set[str], first_seen: dict[str, float], handled: set[str]) -> float | None:
+    """One pass. Returns the earliest pending grace deadline (monotonic) or None."""
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
-        if res.returncode == 0 and res.stdout.strip():
-            return json.loads(res.stdout)
-    except Exception:
-        pass
-    return None
+        live = [t for t in ht.run_json(["hc", "ls", "--json"]).get("terminals", []) if t.get("state") == "live"]
+    except ht.HerdrError:
+        return None
+    live_addrs = {t["address"] for t in live if t.get("address")}
+    handled &= live_addrs
+    for stale in [a for a in first_seen if a not in live_addrs]:
+        first_seen.pop(stale)
 
+    candidates = [
+        t for t in live
+        if t.get("address") and t.get("parent")
+        and (t.get("agent") or "").lower() in allowed
+        and t["address"] not in handled
+    ]
+    if not candidates:
+        return None
 
-def choose_split_target(existing_panes: list[str]) -> tuple[str, str]:
-    n = len(existing_panes)
-    if n == 1:
-        return existing_panes[0], "right"
-    if n == 2:
-        return existing_panes[1], "down"
-    if n == 3:
-        return existing_panes[0], "down"
-    return existing_panes[n % len(existing_panes)], ("right" if n % 2 == 0 else "down")
+    try:
+        managed = {
+            t["address"]
+            for t in ht.run_json(["hc", "ls", "--json", "--label", f"{ht.MANAGED_LABEL}=1"]).get("terminals", [])
+        }
+        state = ht.herdr_state()
+        status = ht.herdr_status()
+    except ht.HerdrError:
+        return None  # Herdr window not up: nothing to show panes in
 
-
-def restore_focus(orig_tab_id: str) -> None:
-    if not orig_tab_id:
-        return
-    status = run_json(["herdr-app", "status"])
-    if status and status.get("tab") != orig_tab_id:
-        subprocess.run(
-            ["herdr-app", "do", "tab.select", json.dumps({"id": orig_tab_id})],
-            capture_output=True,
-            text=True,
-        )
-
-
-def promote_terminal(
-    term: dict,
-    herdr_state: dict,
-    active_space: str,
-    orig_tab_id: str,
-    group_name: str,
-    keep_focus: bool,
-) -> bool:
-    addr = term["address"]
-    parent = term.get("parent") or ""
-    pane_title = term.get("name") or term.get("template") or term.get("agent") or addr
-
-    # Resolve target space (prefer parent's space if visible, else active space)
-    target_space = active_space
-    if parent:
-        for space in herdr_state.get("spaces", []):
-            for tab in space.get("tabs", []):
-                for t in tab.get("terminals", []):
-                    if t.get("terminal") == parent:
-                        target_space = space["id"]
-                        break
-
-    if not target_space:
-        return False
-
-    # Look for existing group tab in target_space
-    group_tab_id = None
-    group_panes: list[str] = []
-    for space in herdr_state.get("spaces", []):
-        if space.get("id") != target_space:
+    visible = ht.visible_terminals(state)
+    now = time.monotonic()
+    next_deadline = None
+    for term in candidates:
+        addr = term["address"]
+        if addr in managed or addr in visible:
+            handled.add(addr)
+            first_seen.pop(addr, None)
             continue
-        for tab in space.get("tabs", []):
-            if tab.get("name") == group_name:
-                group_tab_id = tab["id"]
-                group_panes = [t["pane"] for t in tab.get("terminals", []) if t.get("pane")]
-                break
+        due = first_seen.setdefault(addr, now) + args.grace
+        if not args.once and now < due:
+            next_deadline = due if next_deadline is None else min(next_deadline, due)
+            continue
 
-    try:
-        if not group_tab_id or not group_panes:
-            res = subprocess.run(
-                ["herdr-app", "do", "terminal.keep", json.dumps({"terminal": addr, "place": "tab"})],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                return False
-            # Locate newly created tab & pane to rename them cleanly
-            time.sleep(0.25)
-            refreshed = run_json(["herdr-app", "ls"]) or {}
-            for space in refreshed.get("spaces", []):
-                for tab in space.get("tabs", []):
-                    for t in tab.get("terminals", []):
-                        if t.get("terminal") == addr:
-                            subprocess.run(
-                                ["herdr-app", "do", "tab.rename", json.dumps({"id": tab["id"], "name": group_name})],
-                                capture_output=True,
-                                text=True,
-                            )
-                            if t.get("pane"):
-                                subprocess.run(
-                                    ["herdr-app", "do", "pane.rename", json.dumps({"pane": t["pane"], "name": pane_title})],
-                                    capture_output=True,
-                                    text=True,
-                                )
-                            break
-        else:
-            target_pane, direction = choose_split_target(group_panes)
-            subprocess.run(
-                ["herdr-app", "do", "pane.focus", json.dumps({"pane": target_pane})],
-                capture_output=True,
-                text=True,
-            )
-            res = subprocess.run(
-                ["herdr-app", "do", "terminal.keep", json.dumps({"terminal": addr, "place": direction})],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                return False
-            time.sleep(0.25)
-            refreshed = run_json(["herdr-app", "ls"]) or {}
-            for space in refreshed.get("spaces", []):
-                for tab in space.get("tabs", []):
-                    for t in tab.get("terminals", []):
-                        if t.get("terminal") == addr and t.get("pane"):
-                            subprocess.run(
-                                ["herdr-app", "do", "pane.rename", json.dumps({"pane": t["pane"], "name": pane_title})],
-                                capture_output=True,
-                                text=True,
-                            )
-                            break
-    finally:
-        if keep_focus:
-            restore_focus(orig_tab_id)
-
-    return True
+        parent = ht.locate_terminal(state, term["parent"])
+        space_id = parent[0]["id"] if parent else status.get("space", "")
+        if not space_id:
+            continue
+        title = term.get("name") or term.get("template") or term.get("agent") or addr
+        with ht.keep_focus(not args.focus_new, status.get("tab", "")):
+            ok = ht.promote_terminal(addr, space_id=space_id, group=args.group, pane_name=title)
+        if ok:
+            handled.add(addr)
+            first_seen.pop(addr, None)
+            print(f"promoted {addr} ({title}) -> tab '{args.group}'", flush=True)
+    return next_deadline
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Auto-promote hidden hc AI agent terminals into Herdr tabs.")
     parser.add_argument("--group", default=os.environ.get("HERDR_AUTO_TAB_GROUP", "agents"), help="Tab name (default: agents)")
-    parser.add_argument("--poll", type=float, default=1.0, help="Poll interval in seconds (default: 1.0)")
-    parser.add_argument("--grace", type=float, default=2.0, help="Seconds to wait before promoting (lets explicit scripts place first)")
-    parser.add_argument("--agents", default=",".join(sorted(DEFAULT_AI_AGENTS)), help="Comma-separated agent names to promote")
+    parser.add_argument("--resync", type=float, default=30.0, help="Full resync interval in seconds when no events arrive (default: 30)")
+    parser.add_argument("--grace", type=float, default=2.0, help="Seconds before promoting unmanaged agents (lets their harness place them first)")
+    parser.add_argument("--agents", default=",".join(sorted(ht.AI_AGENTS)), help="Comma-separated agent names to promote")
     parser.add_argument("--focus-new", action="store_true", help="Focus promoted tabs instead of keeping focus on coordinator")
-    parser.add_argument("--once", action="store_true", help="Run a single scan pass and exit")
+    parser.add_argument("--once", action="store_true", help="Run a single reconcile pass and exit")
+    # Deprecated: polling was replaced by `hc events`; accepted so old LaunchAgents keep working.
+    parser.add_argument("--poll", type=float, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    allowed_agents = {a.strip().lower() for a in args.agents.split(",") if a.strip()}
+    allowed = {a.strip().lower() for a in args.agents.split(",") if a.strip()}
     first_seen: dict[str, float] = {}
     handled: set[str] = set()
+
+    if args.once:
+        reconcile(args, allowed, first_seen, handled)
+        return
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
+    wake: "queue.Queue[str]" = queue.Queue()
+    threading.Thread(target=follow_events, args=(wake,), daemon=True).start()
+
+    next_deadline = reconcile(args, allowed, first_seen, handled)
     while RUNNING:
-        hc_data = run_json(["hc", "ls", "--json"])
-        herdr_state = run_json(["herdr-app", "ls"])
-        status = run_json(["herdr-app", "status"])
-
-        if hc_data and herdr_state and status:
-            visible: set[str] = set()
-            for space in herdr_state.get("spaces", []):
-                for tab in space.get("tabs", []):
-                    for t in tab.get("terminals", []):
-                        if t.get("terminal"):
-                            visible.add(t["terminal"])
-
-            live_addrs: set[str] = set()
-            now = time.monotonic()
-            for term in hc_data.get("terminals", []):
-                addr = term.get("address")
-                if not addr or term.get("state") != "live":
-                    continue
-                live_addrs.add(addr)
-                agent_name = (term.get("agent") or "").lower()
-                if not term.get("parent") or agent_name not in allowed_agents:
-                    continue
-                if addr in visible or addr in handled:
-                    first_seen.pop(addr, None)
-                    continue
-                seen_at = first_seen.setdefault(addr, now)
-                if args.once or (now - seen_at) >= args.grace:
-                    ok = promote_terminal(
-                        term=term,
-                        herdr_state=herdr_state,
-                        active_space=status.get("space", ""),
-                        orig_tab_id=status.get("tab", ""),
-                        group_name=args.group,
-                        keep_focus=not args.focus_new,
-                    )
-                    if ok:
-                        handled.add(addr)
-                        first_seen.pop(addr, None)
-                        # Refresh state before promoting another terminal in the same tick
-                        herdr_state = run_json(["herdr-app", "ls"]) or herdr_state
-
-            # Prune exited terminals
-            handled &= live_addrs
-            for stale in list(first_seen):
-                if stale not in live_addrs:
-                    first_seen.pop(stale, None)
-
-        if args.once:
-            break
-        time.sleep(max(0.25, args.poll))
+        timeout = args.resync
+        if next_deadline is not None:
+            timeout = max(0.05, min(timeout, next_deadline - time.monotonic()))
+        try:
+            wake.get(timeout=timeout)
+            time.sleep(DEBOUNCE_S)  # coalesce bursts (created + labels + foreground)
+            while not wake.empty():
+                wake.get_nowait()
+        except queue.Empty:
+            pass
+        next_deadline = reconcile(args, allowed, first_seen, handled)
 
 
 if __name__ == "__main__":

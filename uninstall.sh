@@ -14,6 +14,20 @@ fi
 rm -f "$BIN_DIR/herdr-agent-tab" "$BIN_DIR/herdr-auto-tab-watcher"
 echo "[ok] Removed binaries from $BIN_DIR"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLAUDE_HOOK_PATH="$HOME/.claude/hooks/claude-herdr-agent-guard.py"
+CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+if [[ -f "$CLAUDE_SETTINGS" ]] && grep -q "claude-herdr-agent-guard" "$CLAUDE_SETTINGS"; then
+  python3 "$SCRIPT_DIR/hooks/claude_settings.py" remove "$CLAUDE_SETTINGS"
+  echo "[ok] Removed Claude Code Agent guard entry from $CLAUDE_SETTINGS"
+fi
+rm -f "$CLAUDE_HOOK_PATH"
+
+# Shared library: dev-forge's herdr-stage.py imports it, and reports a clear
+# "missing_dependency" error (skills fall back to the Agent tool) once removed.
+rm -rf "$HOME/.local/share/herdr-auto-tabs"
+echo "[ok] Removed shared library ~/.local/share/herdr-auto-tabs"
+
 for f in \
   "$HOME/.gemini/GEMINI.md" \
   "$HOME/.claude/CLAUDE.md" \

@@ -23,6 +23,14 @@ if [[ -f "$CLAUDE_SETTINGS" ]] && grep -q "claude-herdr-agent-guard" "$CLAUDE_SE
 fi
 rm -f "$CLAUDE_HOOK_PATH"
 
+AGY_HOOK_PATH="$HOME/.gemini/config/hooks/agy-herdr-agent-guard.py"
+AGY_HOOKS_JSON="$HOME/.gemini/config/hooks.json"
+if [[ -f "$AGY_HOOKS_JSON" ]] && grep -q "herdr-agent-guard" "$AGY_HOOKS_JSON"; then
+  python3 "$SCRIPT_DIR/hooks/agy_hooks.py" remove "$AGY_HOOKS_JSON"
+  echo "[ok] Removed Antigravity subagent guard entry from $AGY_HOOKS_JSON"
+fi
+rm -f "$AGY_HOOK_PATH"
+
 # Shared library: dev-forge's herdr-stage.py imports it, and reports a clear
 # "missing_dependency" error (skills fall back to the Agent tool) once removed.
 rm -rf "$HOME/.local/share/herdr-auto-tabs"

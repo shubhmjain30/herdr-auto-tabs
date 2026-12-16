@@ -34,6 +34,9 @@ AI_AGENTS = frozenset({
 # visible CLI would cost far more than it shows.
 DEFAULT_GUARD_ALLOW = ("Explore", "Plan", "claude-code-guide", "statusline-setup", "web-fetch")
 
+# Antigravity subagent types that may stay in-process inside Herdr.
+DEFAULT_AGY_GUARD_ALLOW = ("research",)
+
 KEEP_RETRY_S = 4.0
 LOCATE_TIMEOUT_S = 4.0
 POLL_S = 0.15

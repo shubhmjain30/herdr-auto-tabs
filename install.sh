@@ -16,6 +16,9 @@ LIB_DIR="$HOME/.local/share/herdr-auto-tabs"
 CLAUDE_HOOK_DIR="$HOME/.claude/hooks"
 CLAUDE_HOOK_PATH="$CLAUDE_HOOK_DIR/claude-herdr-agent-guard.py"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+AGY_HOOK_DIR="$HOME/.gemini/config/hooks"
+AGY_HOOK_PATH="$AGY_HOOK_DIR/agy-herdr-agent-guard.py"
+AGY_HOOKS_JSON="$HOME/.gemini/config/hooks.json"
 
 # launchd runs with a minimal PATH, so `/usr/bin/env python3` can resolve to an
 # old system Python. Pin the LaunchAgent to an absolute interpreter (3.9+).
@@ -46,7 +49,7 @@ Claude Code, Antigravity, Codex, Pi):
      + ~/.local/share/herdr-auto-tabs/herdr_tabs.py (shared library, also used by dev-forge)
   3. Optional macOS LaunchAgent to keep the watcher running automatically
   4. Harness rule snippet in global memory files so harnesses prefer visible Herdr tabs
-     (+ for Claude Code: a PreToolUse hook that blocks invisible in-process Agent subagents in Herdr)
+     (+ PreToolUse guards for Claude Code and Antigravity that block invisible in-process subagents in Herdr)
   5. Optional Herdr `vscode-links` mod (Cmd/Ctrl+Click -> VS Code per worktree/workspace)
 
 Options:
@@ -141,6 +144,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
   echo "  - $BIN_DIR/herdr-auto-tab-watcher"
   echo "  - $LIB_DIR/herdr_tabs.py"
   [[ "$RESOLVED_HARNESSES" != "none" ]] && echo "  - Harness rules for: $RESOLVED_HARNESSES"
+  [[ ",$RESOLVED_HARNESSES," == *",antigravity,"* ]] && echo "  - Antigravity subagent guard: $AGY_HOOK_PATH (+ PreToolUse entry in $AGY_HOOKS_JSON)"
   [[ ",$RESOLVED_HARNESSES," == *",claude,"* ]] && echo "  - Claude Code Agent guard: $CLAUDE_HOOK_PATH (+ PreToolUse entry in $CLAUDE_SETTINGS)"
   [[ "$ENABLE_WATCHER" == "true" ]] && echo "  - Watcher python: $(resolve_python || echo 'NOT FOUND (3.9+ required)')"
   [[ "$ENABLE_WATCHER" == "true" ]] && echo "  - macOS LaunchAgent: $PLIST_PATH (group=$TAB_GROUP)"
@@ -188,11 +192,21 @@ install_claude_guard() {
   echo "[ok] Installed Claude Code Agent guard -> $CLAUDE_HOOK_PATH (registered in $CLAUDE_SETTINGS)"
 }
 
+# Antigravity's in-process `invoke_subagent` workers can never become Herdr panes,
+# so a PreToolUse hook denies them inside Herdr and points agy at herdr-agent-tab.
+install_agy_guard() {
+  mkdir -p "$AGY_HOOK_DIR"
+  cp "$SCRIPT_DIR/hooks/agy-herdr-agent-guard.py" "$AGY_HOOK_PATH"
+  chmod +x "$AGY_HOOK_PATH"
+  python3 "$SCRIPT_DIR/hooks/agy_hooks.py" add "$AGY_HOOKS_JSON" "$AGY_HOOK_PATH"
+  echo "[ok] Installed Antigravity subagent guard -> $AGY_HOOK_PATH (registered in $AGY_HOOKS_JSON)"
+}
+
 if [[ "$RESOLVED_HARNESSES" != "none" ]]; then
   IFS="," read -r -a HARNESS_ARR <<< "$RESOLVED_HARNESSES"
   for h in "${HARNESS_ARR[@]}"; do
     case "$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]' | xargs)" in
-      antigravity) inject_rule "$HOME/.gemini/GEMINI.md" ;;
+      antigravity) inject_rule "$HOME/.gemini/GEMINI.md"; install_agy_guard ;;
       claude)      inject_rule "$HOME/.claude/CLAUDE.md"; install_claude_guard ;;
       opencode)    inject_rule "$HOME/.config/opencode/AGENTS.md" ;;
       codex)       inject_rule "$HOME/.codex/AGENTS.md" ;;

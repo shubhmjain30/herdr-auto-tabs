@@ -51,9 +51,21 @@ Focus stays on your coordinator tab by default (pass `--focus` to switch), and c
 ## Quickstart (Personal MacBook)
 
 ```bash
-git clone <your-repo-url> herdr-auto-tabs
+git clone https://github.com/shubhmjain30/herdr-auto-tabs.git
 cd herdr-auto-tabs
 ./install.sh
+```
+
+The CLIs install to `~/.local/bin`. If that directory is not on your `PATH` (the installer warns at the end), add it and reload your shell:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+Then open a **new** Herdr tab (so it picks up the new `PATH`) and verify:
+
+```bash
+herdr-agent-tab --check   # exits 0 and prints {"inside_herdr": true, ...}
 ```
 
 ### Non-Interactive / Custom Flags

@@ -3,7 +3,7 @@
 **Detection (the only test to use):** `herdr-agent-tab --check` exits 0 when you run inside a Herdr terminal with the window up. Do not rely on `$HERDR_ENV`: Herdr does not set it (it exports `$HC_TERMINAL_SOCKET`). If the command is missing or exits non-zero, you are not in Herdr: use your normal subagent mechanism.
 
 When `herdr-agent-tab --check` succeeds:
-1. **Do NOT use your harness's built-in in-process subagent tool** (e.g. Claude Code's `Agent`/`Task` tool) for background workers: those never become Herdr terminals and stay invisible. Short read-only helpers (Claude Code: `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `web-fetch`) may still run in-process. **Spawn every other background AI worker visibly via `herdr-agent-tab`** so the user can watch it in a dynamically split Herdr tab (focus stays on the coordinator; finished tabs stay open):
+1. **Do NOT use your harness's built-in in-process subagent tool** (e.g. Claude Code's `Agent`/`Task` tool or Antigravity's `invoke_subagent`) for background workers: those never become Herdr terminals and stay invisible. Short read-only helpers (Claude Code: `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `web-fetch`; Antigravity: `research`) may still run in-process. **Spawn every other background AI worker visibly via `herdr-agent-tab`** (or `herdr-stage.py` for dev-forge stages) so the user can watch it in a dynamically split Herdr tab (focus stays on the coordinator; finished tabs stay open):
    ```sh
    herdr-agent-tab --group "<stage-or-agents>" --pane-name "<Role>" --worker-name "<slug>" --cwd "<dir>" -- <agent-cli> "<task>"
    ```

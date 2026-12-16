@@ -14,7 +14,7 @@ async function resolveCodeBin() {
   for (const candidate of CODE_CANDIDATES) {
     try {
       const r = await exec(candidate, ["--version"]);
-      if (r && r.exit_code === 0) {
+      if (r && (r.code ?? r.exit_code) === 0) {
         resolvedCodeBin = candidate;
         return candidate;
       }
@@ -76,7 +76,7 @@ async function detectWorkspaceRoot(filePath) {
   try {
     const r = await exec("git", ["-C", parentDir(filePath), "rev-parse", "--show-toplevel"]);
     const root = (r?.stdout || "").trim();
-    if (root) return root;
+    if ((r?.code ?? r?.exit_code ?? 0) === 0 && root) return root;
   } catch {
     // Non-Git file (e.g., artifact or config)
   }

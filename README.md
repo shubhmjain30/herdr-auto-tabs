@@ -19,6 +19,7 @@ When AI coding harnesses launch background models, they typically run either:
 | **Harness Rule Snippet** (`rules/harness-rule.md`) | Concise marker-delimited rule injected into `~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, and/or `~/.codex/AGENTS.md` instructing each harness to use `herdr-agent-tab` (not its in-process subagent tool) when running inside Herdr (detected with `herdr-agent-tab --check`). |
 | **Shared library** (`lib/herdr_tabs.py` → `~/.local/share/herdr-auto-tabs/`) | Single source of truth for Herdr detection, layout policy, launching/placing workers, focus handling and tab cleanup. Used by every tool here and by [dev-forge](https://github.com/shubhmjain30/dev-forge). |
 | **Claude Code Agent Guard** (`hooks/claude-herdr-agent-guard.py`) | `PreToolUse` hook registered in `~/.claude/settings.json`. Inside Herdr it denies Claude Code's in-process `Agent` tool (whose subagents can never become visible panes) and tells Claude to use `herdr-agent-tab` instead. Read-only helpers (`Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `web-fetch`) stay allowed. `HERDR_AGENT_GUARD_ALLOW=<csv>` replaces that list (`none` blocks all); `HERDR_ALLOW_INPROCESS_AGENTS=1` disables the guard. |
+| **Antigravity Subagent Guard** (`hooks/agy-herdr-agent-guard.py`) | `PreToolUse` hook registered in `~/.gemini/config/hooks.json`. Inside Herdr it denies Antigravity's in-process `invoke_subagent` tool and points `agy` at `herdr-agent-tab` (or `herdr-stage.py` for `df-*` dev-forge workers). Read-only `research` stays allowed. Respects the same `HERDR_AGENT_GUARD_ALLOW` and `HERDR_ALLOW_INPROCESS_AGENTS=1` overrides. |
 | **`vscode-links` Herdr Mod** (`mods/vscode-links/`) | Cmd/Ctrl+Click any file path or `file:///` link in any pane to open it at the exact `:line` in VS Code (automatically opening a **new VS Code window** if the file is in a different Git worktree/workspace). |
 
 ---
@@ -115,9 +116,9 @@ Short-lived non-AI shell jobs (`pytest`, `ruff`, `cargo build`, `zsh`) are **ign
 
 ---
 
-## Why Claude Code Needs the Agent Guard
+## Why Claude Code and Antigravity Need Agent Guards
 
-Claude Code's built-in `Agent` tool runs subagents **inside the Claude process**. They never become `hc` terminals, so neither `herdr-agent-tab` nor the watcher can show them. The rule snippet asks Claude to use `herdr-agent-tab` instead, and the `PreToolUse` guard enforces it. Note that Herdr does **not** export `$HERDR_ENV`; detection relies on `$HC_TERMINAL_SOCKET` via `herdr-agent-tab --check`.
+Both Claude Code's `Agent` tool and Antigravity's `invoke_subagent` tool run subagents **inside the parent CLI process**. They never become `hc` terminals, so neither `herdr-agent-tab` nor the watcher can show them. The rule snippet asks each harness to use `herdr-agent-tab` instead, and the `PreToolUse` guards enforce it. Note that Herdr does **not** export `$HERDR_ENV`; detection relies on `$HC_TERMINAL_SOCKET` via `herdr-agent-tab --check`.
 
 ---
 
@@ -171,4 +172,4 @@ herdr-auto-tab-watcher --once --group agents
 ./uninstall.sh
 ```
 
-Cleanly unloads the LaunchAgent, removes `~/.local/bin/herdr-agent-tab` and `~/.local/bin/herdr-auto-tab-watcher`, removes the shared library (`~/.local/share/herdr-auto-tabs/`), removes the Claude Code Agent guard hook and its `settings.json` entry, and strips only the `<!-- herdr-auto-tabs-start -->` rule blocks from your harness memory files.
+Cleanly unloads the LaunchAgent, removes `~/.local/bin/herdr-agent-tab` and `~/.local/bin/herdr-auto-tab-watcher`, removes the shared library (`~/.local/share/herdr-auto-tabs/`), removes both the Claude Code and Antigravity guard hooks and their config entries, and strips only the `<!-- herdr-auto-tabs-start -->` rule blocks from your harness memory files.

@@ -10,7 +10,7 @@ When AI coding harnesses launch background models, they typically run either:
 1. **Hidden `hc run --bg` terminals** with no pane in your Herdr window, or
 2. **In-process subagents** hidden inside the parent CLI's process.
 
-`herdr-auto-tabs` solves both cleanly on macOS/Linux:
+`herdr-auto-tabs` solves both cleanly on macOS and Linux (the watcher auto-starts only on macOS; see below):
 
 | Component | What It Does |
 | :--- | :--- |
@@ -105,7 +105,7 @@ herdr-agent-tab --group review --pane-name "Codex Fix" --cwd "$PWD" -- \
 ```
 
 ### Catch-All Automatic Promotion (Watcher Daemon)
-If the macOS LaunchAgent is enabled (`--enable-watcher true`), even plain `hc run --bg` commands get visible tabs automatically (about 1s after start; unmanaged agents get a 2-second grace period in case their harness places them itself). Workers launched via `herdr-agent-tab` carry the `herdr-auto-tabs.managed=1` label and are never touched by the watcher:
+If the watcher is running (on macOS the installer starts it as a LaunchAgent with `--enable-watcher true`; on Linux start it yourself, e.g. from a systemd user service, with `herdr-auto-tab-watcher --group agents`), even plain `hc run --bg` commands get visible tabs automatically (about 1s after start; unmanaged agents get a 2-second grace period in case their harness places them itself). Workers launched via `herdr-agent-tab` carry the `herdr-auto-tabs.managed=1` label and are never touched by the watcher:
 
 ```bash
 hc run --bg --name qa-worker --cwd "$PWD" claude "Write unit tests"
@@ -149,6 +149,8 @@ HERDR_TABS_LIB=$PWD/lib bin/herdr-agent-tab --check  # run tools against the wor
 ---
 
 ## Managing the Watcher (macOS)
+
+On Linux the installer does not start the watcher; run `herdr-auto-tab-watcher --group agents` yourself (for example as a systemd user service). The commands below are macOS-only.
 
 ```bash
 # Check status
